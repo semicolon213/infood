@@ -3,8 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { todayKST } from "@/lib/date";
 import { loadFefoLots } from "@/lib/queries/stock-lots";
 import { fail, ok, rpcErrorCode, validationFail, type ActionResult } from "@/lib/result";
-import { planConsumption } from "@/lib/stock/fefo";
-import { round3 } from "@/lib/stock/unit";
+import { planConsumption, salesNeeds, type RecipeLine } from "@/lib/stock/fefo";
 import { RecordSaleOrderInput, type RecordSaleOrderOutput, type Unit } from "@/types/contracts";
 import type { Database } from "@/types/database";
 
@@ -25,10 +24,12 @@ export async function recordSaleOrderFor(
   if (soldOn > today) return fail("VALIDATION", "판매일을 다시 확인해 주세요", { soldOn: "미래 날짜는 입력할 수 없어요" });
 
   // 같은 포스 주문번호를 다시 보내면(네트워크 재시도 등) 재고를 다시 줄이지 않는다
-  if (externalId) {
-    const { data: prev } = await db.from("sale_orders").select("id").eq("store_id", storeId).eq("source", source).eq("external_id", externalId).maybeSingle();
-    if (prev) return ok({ orderId: prev.id, duplicate: true, shortages: [] });
-  }
+  const prevOrder = async () =>
+    externalId
+      ? (await db.from("sale_orders").select("id").eq("store_id", storeId).eq("source", source).eq("external_id", externalId).maybeSingle()).data
+      : null;
+  const prev = await prevOrder();
+  if (prev) return ok({ orderId: prev.id, duplicate: true, shortages: [] });
 
   const { data: menus, error } = await db
     .from("menus")
@@ -44,21 +45,24 @@ export async function recordSaleOrderFor(
   for (const [i, s] of items.entries()) if (!recipes.has(s.menuId)) invalid[`items.${i}.menuId`] = "판매할 수 없는 메뉴예요";
   if (Object.keys(invalid).length > 0) return fail("VALIDATION", "판매할 수 없는 메뉴가 있어요", invalid);
 
-  // 재료별 필요량 = Σ 1인분 소요량 × 수량 (기본 단위)
-  const need = new Map<string, number>();
+  // 재료별 필요량 = Σ 1인분 소요량 × 수량 (lib/stock, 판매 마감과 같은 계산 #86)
   const names = new Map<string, { name: string; unit: Unit }>();
-  for (const s of items) {
-    for (const r of recipes.get(s.menuId)!) {
+  const lines = new Map<string, RecipeLine[]>();
+  for (const [menuId, rows] of recipes) {
+    const list: RecipeLine[] = [];
+    for (const r of rows) {
       if (!r.ingredients) continue;
       names.set(r.ingredients.id, { name: r.ingredients.name, unit: r.ingredients.unit });
-      need.set(r.ingredients.id, round3((need.get(r.ingredients.id) ?? 0) + Number(r.qty) * s.qty));
+      list.push({ ingredientId: r.ingredients.id, qty: Number(r.qty) });
     }
+    lines.set(menuId, list);
   }
-  const needs = [...need].map(([ingredientId, qty]) => ({ ingredientId, qty }));
+  const needs = salesNeeds(items, lines);
+  const needIds = needs.map((n) => n.ingredientId);
 
   // 계획 뒤 다른 기기에서 잔량이 바뀌면 RPC가 STOCK_CONFLICT로 되돌린다. 최신 재고로 1회만 다시 계획 (AGENTS 16)
   for (let attempt = 0; ; attempt++) {
-    const lots = await loadFefoLots(db, storeId, [...need.keys()], soldOn);
+    const lots = await loadFefoLots(db, storeId, needIds, soldOn);
     if (!lots) return fail("INTERNAL", SAVE_FAILED);
     const plan = planConsumption(needs, lots, soldOn);
 
@@ -82,10 +86,11 @@ export async function recordSaleOrderFor(
     if (code === "STOCK_CONFLICT" && attempt === 0) continue;
     if (code === "STOCK_CONFLICT") return fail("STOCK_CONFLICT", "재고가 바뀌었어요. 다시 시도해 주세요");
     if (code === "CONFLICT") {
-      // 마감한 날짜이거나, 같은 주문번호가 동시에 들어온 경우
-      return externalId
-        ? fail("CONFLICT", "이미 받은 주문이거나 마감한 날짜예요")
-        : fail("CONFLICT", "이미 판매 마감한 날짜예요", { soldOn: "이미 마감한 날짜예요" });
+      // 같은 주문번호가 동시에 들어와 다른 요청이 먼저 저장했으면 재전송과 같게 한 번만 반영된 것으로 돌려준다 (#87).
+      // 위 확인 뒤 RPC 사이에 들어온 경우라 unique 제약으로 CONFLICT가 난다. 주문이 없으면 마감한 날짜다
+      const saved = await prevOrder();
+      if (saved) return ok({ orderId: saved.id, duplicate: true, shortages: [] });
+      return fail("CONFLICT", "이미 판매 마감한 날짜예요", { soldOn: "이미 마감한 날짜예요" });
     }
     return fail("INTERNAL", SAVE_FAILED);
   }

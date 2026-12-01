@@ -1,16 +1,20 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { demoSignIn } from "@/actions/auth";
 import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { DEMO_EMAIL } from "@/lib/demo";
 import { createClient } from "@/lib/supabase/client";
 
 const Email = z.email();
 
 // FR-AUTH-01: 이메일 매직링크 로그인. 서버 액션 없이 클라이언트 SDK로 요청한다 (08_API_SPEC 2장).
 export function LoginForm() {
+  const router = useRouter();
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<"idle" | "sending" | "sent">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +27,15 @@ export function LoginForm() {
     }
     setError(null);
     setStatus("sending");
+
+    // 데모 계정은 메일 없이 바로 들어간다 (발표 시연)
+    if (email.trim().toLowerCase() === DEMO_EMAIL) {
+      const result = await demoSignIn(email);
+      if (result.ok) return router.replace("/");
+      setStatus("idle");
+      setError(result.error.message);
+      return;
+    }
 
     const supabase = createClient();
     const { error: otpError } = await supabase.auth.signInWithOtp({

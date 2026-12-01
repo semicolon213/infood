@@ -68,3 +68,29 @@ export function planConsumption(needs: ConsumptionNeed[], lots: FefoLot[], baseD
     shortages: shortages.sort(byId((s) => s.ingredientId)),
   };
 }
+
+// 같은 날짜 판매 재입력(FR-USE-06, UT-FEFO-06): 되돌릴 차감량을 묶음 잔량에 더한 상태로 다시 계획한다.
+// restored의 remaining = 그 묶음에 되돌릴 양. 잔량 0이라 조회되지 않은 묶음은 새로 넣는다
+export function withRestored(lots: FefoLot[], restored: FefoLot[]): FefoLot[] {
+  const out = new Map(lots.map((l) => [l.id, { ...l }]));
+  for (const r of restored) {
+    const lot = out.get(r.id);
+    if (lot) lot.remaining = round3(lot.remaining + r.remaining);
+    else out.set(r.id, { ...r });
+  }
+  return [...out.values()];
+}
+
+// 판매 → 재료별 필요량 (FR-USE-01·02, #86). 필요량 = Σ 1인분 소요량 × 판매 수량 (기본 단위, 소수 3자리).
+// 판매 마감(actions/sales.ts)과 주문별 판매(lib/sales/record-order.ts)가 같이 쓴다. 수량 0인 판매는 건너뛴다.
+// 레시피가 없는 메뉴는 필요량이 없다 (메뉴 확인은 호출하는 쪽에서 먼저 한다). 결과는 재료가 처음 나온 순서
+export type RecipeLine = { ingredientId: UUID; qty: number };
+
+export function salesNeeds(sales: readonly { menuId: UUID; qty: number }[], recipes: ReadonlyMap<UUID, readonly RecipeLine[]>): ConsumptionNeed[] {
+  const need = new Map<UUID, number>();
+  for (const s of sales) {
+    if (s.qty <= 0) continue;
+    for (const r of recipes.get(s.menuId) ?? []) need.set(r.ingredientId, round3((need.get(r.ingredientId) ?? 0) + r.qty * s.qty));
+  }
+  return [...need].map(([ingredientId, qty]) => ({ ingredientId, qty }));
+}
