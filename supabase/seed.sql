@@ -25,21 +25,23 @@ begin
 end
 $prerequisites$;
 
--- 로컬 Auth fixture: 실제 이메일·개인정보·서비스 키·사용 가능한 비밀번호 없음.
+-- 로컬 Auth fixture: 발표 데모 계정. 로컬 전용 비밀번호로 메일 없이 바로 로그인 (#92 토큰 칼럼 빈 문자열).
 insert into auth.users (
   instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+  confirmation_token, recovery_token, email_change_token_new, email_change,
   raw_app_meta_data, raw_user_meta_data, created_at, updated_at
 ) values (
   '00000000-0000-0000-0000-000000000000', '10000000-0000-4000-8000-000000000001',
-  'authenticated', 'authenticated', 'demo@jaegokok.example.invalid', '',
-  '2026-11-03T00:00:00+09:00', '{"provider":"email","providers":["email"]}', '{}',
+  'authenticated', 'authenticated', 'khk213624@test.com',
+  extensions.crypt('jaegokok-demo-1201', extensions.gen_salt('bf')), -- 로컬 전용 데모 비밀번호 (DEMO_PASSWORD)
+  '2026-11-03T00:00:00+09:00', '', '', '', '', '{"provider":"email","providers":["email"]}', '{}',
   '2026-11-03T00:00:00+09:00', '2026-11-03T00:00:00+09:00'
 );
 insert into auth.identities (id, user_id, provider_id, identity_data, provider, created_at, updated_at)
 values (
   '10000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001',
   '10000000-0000-4000-8000-000000000001',
-  '{"sub":"10000000-0000-4000-8000-000000000001","email":"demo@jaegokok.example.invalid","email_verified":true}',
+  '{"sub":"10000000-0000-4000-8000-000000000001","email":"khk213624@test.com","email_verified":true}',
   'email', '2026-11-03T00:00:00+09:00', '2026-11-03T00:00:00+09:00'
 );
 insert into public.stores (id, owner_id, name) values (
