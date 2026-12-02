@@ -19,11 +19,34 @@ begin
      or to_regprocedure('public.save_order(uuid,uuid,date,text,jsonb)') is null then
     raise exception 'WBS 2.9: 2.7의 테이블·RLS·RPC 마이그레이션을 먼저 적용해 주세요';
   end if;
-  if exists (select 1 from public.stores where id = '20000000-0000-4000-8000-000000000001') then
-    raise exception 'WBS 2.9: 이미 시드 매장이 있어요. 로컬 db reset으로 재현해 주세요';
-  end if;
 end
 $prerequisites$;
+
+-- 다시 실행하면 데모 매장·계정을 지우고 새로 만든다 (운영 DB 시연 데이터 재설정용).
+-- restrict FK가 있어 자식 테이블부터 지운다. 다른 매장 데이터는 건드리지 않는다.
+do $reset$
+declare
+  v_store constant uuid := '20000000-0000-4000-8000-000000000001';
+begin
+  delete from public.recommendations where store_id = v_store;
+  delete from public.ai_usage where store_id = v_store;
+  delete from public.sale_orders where store_id = v_store;
+  delete from public.purchase_order_items where store_id = v_store;
+  delete from public.purchase_orders where store_id = v_store;
+  delete from public.usage_records where store_id = v_store;
+  delete from public.stock_movements where store_id = v_store;
+  delete from public.sales where store_id = v_store;
+  delete from public.sales_days where store_id = v_store;
+  delete from public.stock_lots where store_id = v_store;
+  delete from public.recipe_items where store_id = v_store;
+  delete from public.menus where store_id = v_store;
+  delete from public.ingredient_units where store_id = v_store;
+  delete from public.ingredients where store_id = v_store;
+  delete from public.stores where id = v_store;
+  delete from auth.identities where user_id = '10000000-0000-4000-8000-000000000001';
+  delete from auth.users where id = '10000000-0000-4000-8000-000000000001';
+end
+$reset$;
 
 -- 로컬 Auth fixture: 발표 데모 계정. 로컬 전용 비밀번호로 메일 없이 바로 로그인 (#92 토큰 칼럼 빈 문자열).
 insert into auth.users (
@@ -60,8 +83,9 @@ declare
   v_menu uuid;
   v_lot uuid;
   v_order uuid;
-  -- 시드 전용 예외: 앱은 todayKST()를 쓰지만 시드는 실행 시점에 한 번만 KST 오늘을 구해 날짜를 옮긴다
-  v_shift constant int := (now() at time zone 'Asia/Seoul')::date - date '2026-11-03';
+  -- 시드 전용 예외: 앱은 todayKST()를 쓰지만 시드는 실행 시점에 한 번만 KST 오늘을 구해 날짜를 옮긴다.
+  -- 최종 시연일(2026-12-08) 전에 실행하면 시연일을 오늘로 보고 맞춘다.
+  v_shift constant int := greatest((now() at time zone 'Asia/Seoul')::date, date '2026-12-08') - date '2026-11-03';
   v_lots jsonb := '{}';
   v_plan jsonb;
   v_sales jsonb;
